@@ -106,11 +106,11 @@ type HealthChecker func() bool
 
 // Server runs the Prometheus metrics and health HTTP server.
 type Server struct {
-	httpServer   *http.Server
-	logger       *slog.Logger
-	startTime    time.Time
-	version      string
-	healthCheck  HealthChecker
+	httpServer  *http.Server
+	logger      *slog.Logger
+	startTime   time.Time
+	version     string
+	healthCheck HealthChecker
 }
 
 // NewServer creates a new metrics server with /metrics and /health endpoints.
@@ -184,13 +184,16 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	json.NewEncoder(w).Encode(resp) //nolint:errcheck
 }
 
-// ClassifyTransport returns a transport label ("tcp", "quic", or "webtransport")
+// ClassifyTransport returns the transport label, including circuit relay,
 // based on the remote multiaddr of a connection.
 func ClassifyTransport(addr multiaddr.Multiaddr) string {
 	if addr == nil {
 		return "unknown"
 	}
 	str := addr.String()
+	if strings.Contains(str, "/p2p-circuit") {
+		return "relay"
+	}
 	if strings.Contains(str, "/webtransport") {
 		return "webtransport"
 	}

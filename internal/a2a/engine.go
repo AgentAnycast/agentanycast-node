@@ -12,9 +12,11 @@ import (
 
 	"github.com/agentanycast/agentanycast-node/internal/store"
 	"github.com/agentanycast/agentanycast-node/internal/telemetry"
+	pb "github.com/agentanycast/agentanycast-proto/gen/go/agentanycast/v1"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
+	"google.golang.org/protobuf/proto"
 )
 
 // TaskStatus mirrors the A2A protocol task statuses.
@@ -63,31 +65,39 @@ func (s TaskStatus) IsTerminal() bool {
 
 // Task represents an A2A task with its current state.
 type Task struct {
-	ID              string
-	ContextID       string
-	Status          TaskStatus
-	TargetSkillID   string
+	ID               string
+	ContextID        string
+	Status           TaskStatus
+	TargetSkillID    string
 	OriginatorPeerID string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	Completion       []byte `json:",omitempty"`
+}
+
+// Result decodes the completion saved with the task. Older task records may
+// have no completion payload.
+func (t *Task) Result() (*pb.TaskCompletePayload, error) {
+	result := &pb.TaskCompletePayload{}
+	return result, proto.Unmarshal(t.Completion, result)
 }
 
 // validTransitions defines the allowed state transitions.
 var validTransitions = map[TaskStatus][]TaskStatus{
-	StatusSubmitted:     {StatusWorking, StatusRejected, StatusCanceled},
+	StatusSubmitted:     {StatusWorking, StatusCompleted, StatusRejected, StatusCanceled},
 	StatusWorking:       {StatusCompleted, StatusFailed, StatusCanceled, StatusInputRequired},
 	StatusInputRequired: {StatusWorking, StatusCanceled},
 }
 
 // Engine manages the lifecycle of A2A tasks.
 type Engine struct {
-	mu       sync.RWMutex
-	tasks    map[string]*Task
-	logger   *slog.Logger
-	store    *store.Store
+	mu     sync.RWMutex
+	tasks  map[string]*Task
+	logger *slog.Logger
+	store  *store.Store
 
 	// Callbacks
-	onTaskUpdate func(task *Task)
+	onTaskUpdate func(*TaskUpdateEvent)
 }
 
 // NewEngine creates a new A2A protocol engine.
@@ -106,20 +116,16 @@ func (e *Engine) SetStore(s *store.Store) {
 	e.store = s
 }
 
-// persistTask serializes and persists a task to the store.
-// Must be called with e.mu held or after the in-memory update is complete.
-func (e *Engine) persistTask(task *Task) {
+// persistTask serializes and persists a task with e.mu held.
+func (e *Engine) persistTask(task *Task) error {
 	if e.store == nil {
-		return
+		return nil
 	}
 	data, err := json.Marshal(task)
 	if err != nil {
-		e.logger.Warn("failed to marshal task for persistence", "task_id", task.ID, "error", err)
-		return
+		return err
 	}
-	if err := e.store.PutTask(task.ID, data); err != nil {
-		e.logger.Warn("failed to persist task", "task_id", task.ID, "error", err)
-	}
+	return e.store.PutTask(task.ID, data)
 }
 
 // RecoverTasks loads all persisted tasks from the store into memory.
@@ -158,7 +164,7 @@ func (e *Engine) RecoverTasks() error {
 }
 
 // SetOnTaskUpdate sets the callback invoked on every task state change.
-func (e *Engine) SetOnTaskUpdate(fn func(task *Task)) {
+func (e *Engine) SetOnTaskUpdate(fn func(*TaskUpdateEvent)) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.onTaskUpdate = fn
@@ -176,11 +182,7 @@ func (e *Engine) CreateTask(contextID, targetSkillID, originatorPeerID string) *
 		UpdatedAt:        time.Now(),
 	}
 
-	e.mu.Lock()
-	e.tasks[task.ID] = task
-	e.mu.Unlock()
-
-	e.persistTask(task)
+	e.RegisterTask(task)
 
 	e.logger.Info("task created", "task_id", task.ID, "status", task.Status)
 	return task
@@ -189,15 +191,26 @@ func (e *Engine) CreateTask(contextID, targetSkillID, originatorPeerID string) *
 // RegisterTask registers an externally created task (e.g. received from network).
 func (e *Engine) RegisterTask(task *Task) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.tasks[task.ID] = task
-	e.mu.Unlock()
-
-	e.persistTask(task)
+	if err := e.persistTask(task); err != nil {
+		e.logger.Warn("failed to persist new task", "task_id", task.ID, "error", err)
+	}
 }
 
 // TransitionTask attempts to move a task to a new status.
 // Returns an error if the transition is not allowed.
-func (e *Engine) TransitionTask(ctx context.Context, taskID string, newStatus TaskStatus) error { //nolint:cyclop
+func (e *Engine) TransitionTask(ctx context.Context, taskID string, newStatus TaskStatus) error {
+	return e.transitionTask(ctx, taskID, newStatus, nil, nil)
+}
+
+// CompleteTask records the result together with the terminal state so a
+// subscriber cannot observe completion before its artifacts are available.
+func (e *Engine) CompleteTask(ctx context.Context, taskID string, msg *pb.Message, artifacts []*pb.Artifact) error {
+	return e.transitionTask(ctx, taskID, StatusCompleted, msg, artifacts)
+}
+
+func (e *Engine) transitionTask(ctx context.Context, taskID string, newStatus TaskStatus, msg *pb.Message, artifacts []*pb.Artifact) error { //nolint:cyclop
 	ctx, span := telemetry.Tracer("agentanycast.a2a").Start(ctx, "a2a.task.transition",
 		trace.WithAttributes(
 			attribute.String("task_id", taskID),
@@ -236,18 +249,24 @@ func (e *Engine) TransitionTask(ctx context.Context, taskID string, newStatus Ta
 
 	oldStatus := task.Status
 	span.SetAttributes(attribute.String("from_status", oldStatus.String()))
-	task.Status = newStatus
-	task.UpdatedAt = time.Now()
-
-	// Persist to store while still holding the lock.
-	if e.store != nil {
-		data, err := json.Marshal(task)
+	updated := *task
+	updated.Status = newStatus
+	updated.UpdatedAt = time.Now()
+	if newStatus == StatusCompleted && (msg != nil || len(artifacts) > 0) {
+		// Store protobuf bytes so older JSON records still load and protobuf
+		// oneof parts can be restored without a separate storage schema.
+		data, err := proto.Marshal(&pb.TaskCompletePayload{
+			TaskId: taskID, Message: msg, Artifacts: artifacts,
+		})
 		if err != nil {
-			e.logger.Warn("failed to marshal task for persistence", "task_id", taskID, "error", err)
-		} else if err := e.store.PutTask(taskID, data); err != nil {
-			e.logger.Warn("failed to persist task", "task_id", taskID, "error", err)
+			return fmt.Errorf("encode result for task %s: %w", taskID, err)
 		}
+		updated.Completion = data
 	}
+	if err := e.persistTask(&updated); err != nil {
+		return fmt.Errorf("persist task %s: %w", taskID, err)
+	}
+	e.tasks[taskID] = &updated
 
 	e.logger.Info("task status changed",
 		"task_id", taskID,
@@ -256,7 +275,9 @@ func (e *Engine) TransitionTask(ctx context.Context, taskID string, newStatus Ta
 	)
 
 	if e.onTaskUpdate != nil {
-		e.onTaskUpdate(task)
+		e.onTaskUpdate(&TaskUpdateEvent{
+			TaskID: taskID, Status: TaskStatusToProto(newStatus), Message: msg, Artifacts: artifacts,
+		})
 	}
 
 	return nil

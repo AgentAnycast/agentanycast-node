@@ -16,36 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
-        with:
-          repository: agentanycast/agentanycast
-          path: agentanycast-main
-          sparse-checkout: proto
-
-      - uses: actions/checkout@v4
-        with:
-          repository: AgentAnycast/agentanycast-identity
-          path: agentanycast-identity
-
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ github.token }}
-
-      - name: Generate Go code from proto
-        working-directory: agentanycast-main/proto
-        run: |
-          printf 'version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/go\n    out: gen/go\n    opt: paths=source_relative\n  - remote: buf.build/grpc/go\n    out: gen/go\n    opt: paths=source_relative\n' > buf.gen.go-only.yaml
-          buf generate --template buf.gen.go-only.yaml
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Configure local replace directives
-        run: |
-          go mod edit -replace github.com/agentanycast/agentanycast-proto=./agentanycast-main/proto
-          go mod edit -replace github.com/AgentAnycast/agentanycast-identity=./agentanycast-identity
+      - uses: ./.github/actions/prepare-rpc
 
       - name: Download dependencies
         run: go mod download
@@ -59,36 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
-        with:
-          repository: agentanycast/agentanycast
-          path: agentanycast-main
-          sparse-checkout: proto
-
-      - uses: actions/checkout@v4
-        with:
-          repository: AgentAnycast/agentanycast-identity
-          path: agentanycast-identity
-
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ github.token }}
-
-      - name: Generate Go code from proto
-        working-directory: agentanycast-main/proto
-        run: |
-          printf 'version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/go\n    out: gen/go\n    opt: paths=source_relative\n  - remote: buf.build/grpc/go\n    out: gen/go\n    opt: paths=source_relative\n' > buf.gen.go-only.yaml
-          buf generate --template buf.gen.go-only.yaml
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Configure local replace directives
-        run: |
-          go mod edit -replace github.com/agentanycast/agentanycast-proto=./agentanycast-main/proto
-          go mod edit -replace github.com/AgentAnycast/agentanycast-identity=./agentanycast-identity
+      - uses: ./.github/actions/prepare-rpc
 
       - name: Download dependencies
         run: go mod download
@@ -104,36 +56,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
-        with:
-          repository: agentanycast/agentanycast
-          path: agentanycast-main
-          sparse-checkout: proto
-
-      - uses: actions/checkout@v4
-        with:
-          repository: AgentAnycast/agentanycast-identity
-          path: agentanycast-identity
-
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ github.token }}
-
-      - name: Generate Go code from proto
-        working-directory: agentanycast-main/proto
-        run: |
-          printf 'version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/go\n    out: gen/go\n    opt: paths=source_relative\n  - remote: buf.build/grpc/go\n    out: gen/go\n    opt: paths=source_relative\n' > buf.gen.go-only.yaml
-          buf generate --template buf.gen.go-only.yaml
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Configure local replace directives
-        run: |
-          go mod edit -replace github.com/agentanycast/agentanycast-proto=./agentanycast-main/proto
-          go mod edit -replace github.com/AgentAnycast/agentanycast-identity=./agentanycast-identity
+      - uses: ./.github/actions/prepare-rpc
 
       - name: Download dependencies
         run: go mod download
@@ -152,36 +80,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
-        with:
-          repository: agentanycast/agentanycast
-          path: agentanycast-main
-          sparse-checkout: proto
-
-      - uses: actions/checkout@v4
-        with:
-          repository: AgentAnycast/agentanycast-identity
-          path: agentanycast-identity
-
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ github.token }}
-
-      - name: Generate Go code from proto
-        working-directory: agentanycast-main/proto
-        run: |
-          printf 'version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/go\n    out: gen/go\n    opt: paths=source_relative\n  - remote: buf.build/grpc/go\n    out: gen/go\n    opt: paths=source_relative\n' > buf.gen.go-only.yaml
-          buf generate --template buf.gen.go-only.yaml
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Configure local replace directives
-        run: |
-          go mod edit -replace github.com/agentanycast/agentanycast-proto=./agentanycast-main/proto
-          go mod edit -replace github.com/AgentAnycast/agentanycast-identity=./agentanycast-identity
+      - uses: ./.github/actions/prepare-rpc
 
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
@@ -196,36 +100,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/checkout@v4
-        with:
-          repository: agentanycast/agentanycast
-          path: agentanycast-main
-          sparse-checkout: proto
-
-      - uses: actions/checkout@v4
-        with:
-          repository: AgentAnycast/agentanycast-identity
-          path: agentanycast-identity
-
-      - uses: bufbuild/buf-setup-action@v1
-        with:
-          github_token: ${{ github.token }}
-
-      - name: Generate Go code from proto
-        working-directory: agentanycast-main/proto
-        run: |
-          printf 'version: v2\nplugins:\n  - remote: buf.build/protocolbuffers/go\n    out: gen/go\n    opt: paths=source_relative\n  - remote: buf.build/grpc/go\n    out: gen/go\n    opt: paths=source_relative\n' > buf.gen.go-only.yaml
-          buf generate --template buf.gen.go-only.yaml
-
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Configure local replace directives
-        run: |
-          go mod edit -replace github.com/agentanycast/agentanycast-proto=./agentanycast-main/proto
-          go mod edit -replace github.com/AgentAnycast/agentanycast-identity=./agentanycast-identity
+      - uses: ./.github/actions/prepare-rpc
 
       - name: Download dependencies
         run: go mod download

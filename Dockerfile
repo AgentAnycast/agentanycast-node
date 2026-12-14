@@ -1,13 +1,22 @@
-# Build stage
-FROM golang:1.24-alpine AS builder
+# Build context is the parent directory containing all repos.
+# Generate agentanycast/proto/gen/go with buf.gen.go.yaml first.
+FROM golang:1.25-alpine AS builder
 
-RUN apk add --no-cache git make
+RUN apk add --no-cache git
 
 WORKDIR /src
-COPY go.mod go.sum ./
+
+# Copy proto dependency first.
+COPY agentanycast/proto/go.mod agentanycast/proto/go.sum /src/agentanycast/proto/
+COPY agentanycast/proto/gen/go/ /src/agentanycast/proto/gen/go/
+
+# Copy node source and download deps.
+COPY agentanycast-identity/ /src/agentanycast-identity/
+COPY agentanycast-node/go.mod agentanycast-node/go.sum /src/agentanycast-node/
+WORKDIR /src/agentanycast-node
 RUN go mod download
 
-COPY . .
+COPY agentanycast-node/ /src/agentanycast-node/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /agentanycastd ./cmd/agentanycastd
 
 # Runtime stage

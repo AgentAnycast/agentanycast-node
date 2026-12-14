@@ -28,13 +28,14 @@ type Config struct {
 	GRPCListen string `toml:"grpc_listen"`
 
 	// Relay settings
-	BootstrapPeers    []string `toml:"bootstrap_peers"`
-	EnableRelayClient bool     `toml:"enable_relay_client"`
-	EnableHolePunching bool    `toml:"enable_hole_punching"`
+	BootstrapPeers     []string `toml:"bootstrap_peers"`
+	RelayReservations  []string `toml:"relay_reservations"`
+	EnableRelayClient  bool     `toml:"enable_relay_client"`
+	EnableHolePunching bool     `toml:"enable_hole_punching"`
 
 	// Transport settings
-	EnableQUIC         bool `toml:"enable_quic"`          // Enable QUIC transport (default: true)
-	EnableWebTransport bool `toml:"enable_webtransport"`  // Enable WebTransport (default: false)
+	EnableQUIC         bool `toml:"enable_quic"`         // Enable QUIC transport (default: true)
+	EnableWebTransport bool `toml:"enable_webtransport"` // Enable WebTransport (default: false)
 
 	// Discovery settings
 	EnableMDNS bool `toml:"enable_mdns"`
@@ -73,6 +74,27 @@ type Config struct {
 
 	// v0.8: Policy settings (ACL, rate limiting, audit)
 	Policy PolicyConfig `toml:"policy"`
+
+	PrivateHTTP PrivateHTTPConfig `toml:"private_http"`
+}
+
+// PrivateHTTPConfig shares explicitly configured HTTP endpoints with paired peers.
+type PrivateHTTPConfig struct {
+	Exports []HTTPExport `toml:"exports"`
+	Imports []HTTPImport `toml:"imports"`
+}
+
+type HTTPExport struct {
+	Path         string   `toml:"path"`
+	Upstream     string   `toml:"upstream"`
+	AllowedPeers []string `toml:"allowed_peers"`
+	GrantDir     string   `toml:"grant_dir"`
+}
+
+type HTTPImport struct {
+	Listen string `toml:"listen"`
+	Path   string `toml:"path"`
+	Peer   string `toml:"peer"`
 }
 
 // Validate checks the configuration for logical errors and returns the first
@@ -198,8 +220,8 @@ type IdentityConfig struct {
 type TelemetryConfig struct {
 	Enabled      bool    `toml:"enabled"`
 	OTLPEndpoint string  `toml:"otlp_endpoint"` // e.g. "localhost:4317"
-	SampleRate   float64 `toml:"sample_rate"`    // 0.0 - 1.0, default 1.0
-	Insecure     bool    `toml:"insecure"`       // use plaintext gRPC (default true for localhost)
+	SampleRate   float64 `toml:"sample_rate"`   // 0.0 - 1.0, default 1.0
+	Insecure     bool    `toml:"insecure"`      // use plaintext gRPC (default true for localhost)
 }
 
 // TransportConfig holds settings for pluggable transport adapters.

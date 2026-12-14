@@ -9,14 +9,14 @@ import (
 
 	"github.com/libp2p/go-libp2p"
 	dht "github.com/libp2p/go-libp2p-kad-dht"
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/routing"
-	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/p2p/discovery/mdns"
-	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	libp2pwebtransport "github.com/libp2p/go-libp2p/p2p/transport/webtransport"
@@ -30,6 +30,7 @@ type HostConfig struct {
 	PrivateKey         libp2pcrypto.PrivKey
 	ListenAddrs        []string
 	BootstrapPeers     []string
+	RelayReservations  []string
 	EnableQUIC         bool
 	EnableWebTransport bool
 	EnableRelayClient  bool
@@ -65,6 +66,10 @@ type cardStore interface {
 
 // NewHost creates and starts a libp2p host with the given configuration.
 func NewHost(ctx context.Context, cfg HostConfig, logger *slog.Logger) (*Host, error) {
+	relays, err := reservationRelays(cfg)
+	if err != nil {
+		return nil, err
+	}
 	// Build all listen addresses up front, including optional transports.
 	listenAddrs := make([]multiaddr.Multiaddr, 0, len(cfg.ListenAddrs)+1)
 	for _, addr := range cfg.ListenAddrs {
@@ -88,12 +93,17 @@ func NewHost(ctx context.Context, cfg HostConfig, logger *slog.Logger) (*Host, e
 	// Build libp2p options with the complete listen address set.
 	opts := []libp2p.Option{
 		libp2p.Identity(cfg.PrivateKey),
-		libp2p.ListenAddrs(listenAddrs...),
 		libp2p.Security(noise.ID, noise.New),
 		libp2p.Muxer(yamux.ID, yamux.DefaultTransport),
 		libp2p.Transport(tcp.NewTCPTransport),
-		libp2p.NATPortMap(),
 		libp2p.EnableAutoNATv2(),
+	}
+	if cfg.ListenAddrs != nil && len(listenAddrs) == 0 {
+		// An explicitly empty list is useful for circuit-only deployments.
+		// Libp2p would otherwise create default direct listeners.
+		opts = append(opts, libp2p.NoListenAddrs)
+	} else {
+		opts = append(opts, libp2p.ListenAddrs(listenAddrs...), libp2p.NATPortMap())
 	}
 
 	if cfg.EnableQUIC {
@@ -167,6 +177,9 @@ func NewHost(ctx context.Context, cfg HostConfig, logger *slog.Logger) (*Host, e
 	// Connect to bootstrap peers.
 	for _, addr := range cfg.BootstrapPeers {
 		go bh.connectBootstrap(ctx, addr)
+	}
+	for _, relay := range relays {
+		go bh.keepReservation(ctx, relay)
 	}
 
 	// Start mDNS discovery if enabled.

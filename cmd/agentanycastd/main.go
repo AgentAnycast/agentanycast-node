@@ -39,6 +39,7 @@ import (
 	"github.com/agentanycast/agentanycast-node/internal/mcpproxy"
 	"github.com/agentanycast/agentanycast-node/internal/metrics"
 	"github.com/agentanycast/agentanycast-node/internal/node"
+	"github.com/agentanycast/agentanycast-node/internal/privatehttp"
 	"github.com/agentanycast/agentanycast-node/internal/store"
 	"github.com/agentanycast/agentanycast-node/internal/telemetry"
 	"github.com/agentanycast/agentanycast-node/pkg/grpcserver"
@@ -47,13 +48,20 @@ import (
 var version = "dev"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "pair" {
+		if err := pair(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
-		flagConfigPath     = flag.String("config", config.DefaultConfigPath(), "path to TOML config file")
-		flagKeyPath        = flag.String("key", "", "path to Ed25519 private key file")
-		flagGRPCListen     = flag.String("grpc-listen", "", "gRPC listen address (unix:// or tcp://)")
-		flagLogLevel       = flag.String("log-level", "", "log level (debug/info/warn/error)")
-		flagBootstrapPeers = flag.String("bootstrap-peers", "", "comma-separated bootstrap peer multiaddrs")
-		flagBridgeListen   = flag.String("bridge-listen", "", "HTTP Bridge listen address (e.g., :8080)")
+		flagConfigPath         = flag.String("config", config.DefaultConfigPath(), "path to TOML config file")
+		flagKeyPath            = flag.String("key", "", "path to Ed25519 private key file")
+		flagGRPCListen         = flag.String("grpc-listen", "", "gRPC listen address (unix:// or tcp://)")
+		flagLogLevel           = flag.String("log-level", "", "log level (debug/info/warn/error)")
+		flagBootstrapPeers     = flag.String("bootstrap-peers", "", "comma-separated bootstrap peer multiaddrs")
+		flagBridgeListen       = flag.String("bridge-listen", "", "HTTP Bridge listen address (e.g., :8080)")
 		flagEnableWebTransport = flag.Bool("enable-webtransport", false, "enable WebTransport (QUIC-based, browser-compatible)")
 		flagANPListen          = flag.String("anp-listen", "", "ANP bridge listen address (e.g., :8090)")
 		flagMCP                = flag.Bool("mcp", false, "run as MCP server over stdio (for Claude Desktop, Cursor, etc.)")
@@ -178,6 +186,7 @@ func main() {
 		PrivateKey:         privKey,
 		ListenAddrs:        cfg.ListenAddrs,
 		BootstrapPeers:     cfg.BootstrapPeers,
+		RelayReservations:  cfg.RelayReservations,
 		EnableQUIC:         cfg.EnableQUIC,
 		EnableWebTransport: cfg.EnableWebTransport,
 		EnableRelayClient:  cfg.EnableRelayClient,
@@ -191,6 +200,13 @@ func main() {
 		os.Exit(1)
 	}
 	defer h.Close()
+
+	gateway, err := privatehttp.Start(h, cfg.PrivateHTTP, logger)
+	if err != nil {
+		logger.Error("failed to start private HTTP", "error", err)
+		os.Exit(1)
+	}
+	defer gateway.Close()
 
 	// Attach store for card persistence and recover previously stored cards.
 	h.SetStore(st)

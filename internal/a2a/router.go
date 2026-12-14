@@ -17,9 +17,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	pb "github.com/agentanycast/agentanycast-proto/gen/go/agentanycast/v1"
 	"github.com/agentanycast/agentanycast-node/internal/envelope"
 	"github.com/agentanycast/agentanycast-node/internal/telemetry"
+	pb "github.com/agentanycast/agentanycast-proto/gen/go/agentanycast/v1"
 )
 
 // SendFunc sends serialized bytes to a remote peer over libp2p.
@@ -51,9 +51,9 @@ type Router struct {
 	// If nil, all inbound messages are accepted (backward-compatible default).
 	inboundPolicy InboundPolicy
 
-	mu              sync.RWMutex
-	incomingCh      chan *IncomingTaskEvent
-	taskUpdateSubs  map[string][]chan *TaskUpdateEvent
+	mu             sync.RWMutex
+	incomingCh     chan *IncomingTaskEvent
+	taskUpdateSubs map[string][]chan *TaskUpdateEvent
 
 	dedupMu    sync.Mutex
 	dedupCache map[string]struct{}
@@ -91,23 +91,7 @@ func NewRouter(engine *Engine, logger *slog.Logger, sendFn SendFunc, peerCardFn 
 	}
 
 	// Wire engine callback to push updates to subscribers.
-	engine.SetOnTaskUpdate(func(t *Task) {
-		r.mu.RLock()
-		subs := r.taskUpdateSubs[t.ID]
-		r.mu.RUnlock()
-
-		evt := &TaskUpdateEvent{
-			TaskID: t.ID,
-			Status: TaskStatusToProto(t.Status),
-		}
-		for _, ch := range subs {
-			select {
-			case ch <- evt:
-			default:
-				r.logger.Warn("dropping task update for slow subscriber", "task_id", t.ID, "status", t.Status)
-			}
-		}
-	})
+	engine.SetOnTaskUpdate(r.publishTaskUpdate)
 
 	return r
 }
@@ -126,9 +110,24 @@ func (r *Router) IncomingTasks() <-chan *IncomingTaskEvent {
 // SubscribeTaskUpdates returns a channel that receives updates for a specific task.
 func (r *Router) SubscribeTaskUpdates(taskID string) chan *TaskUpdateEvent {
 	ch := make(chan *TaskUpdateEvent, 16)
+	// Keep the state check and subscription in the same order as transition
+	// publication. A completion concurrent with subscription is sent once.
+	r.engine.mu.RLock()
+	defer r.engine.mu.RUnlock()
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.taskUpdateSubs[taskID] = append(r.taskUpdateSubs[taskID], ch)
-	r.mu.Unlock()
+	if task := r.engine.tasks[taskID]; task != nil && task.Status.IsTerminal() {
+		event := &TaskUpdateEvent{TaskID: taskID, Status: TaskStatusToProto(task.Status)}
+		result, err := task.Result()
+		if err != nil {
+			r.logger.Error("decode stored task result", "task_id", taskID, "error", err)
+		} else {
+			event.Message = result.Message
+			event.Artifacts = result.Artifacts
+		}
+		ch <- event
+	}
 	return ch
 }
 
@@ -296,13 +295,9 @@ func (r *Router) handleTaskStatusUpdate(ctx context.Context, remotePeer peer.ID,
 	}
 
 	newStatus := ProtoToTaskStatus(payload.Status)
-	if err := r.engine.TransitionTask(ctx, payload.TaskId, newStatus); err != nil {
+	if err := r.engine.transitionTask(ctx, payload.TaskId, newStatus, payload.Message, nil); err != nil {
 		r.logger.Warn("status update rejected", "task_id", payload.TaskId, "error", err)
-		return
 	}
-
-	// Notify subscribers
-	r.notifyUpdate(payload.TaskId, payload.Status, payload.Message, nil)
 }
 
 func (r *Router) handleTaskComplete(ctx context.Context, remotePeer peer.ID, env *pb.A2AEnvelope) {
@@ -311,12 +306,9 @@ func (r *Router) handleTaskComplete(ctx context.Context, remotePeer peer.ID, env
 		return
 	}
 
-	if err := r.engine.TransitionTask(ctx, payload.TaskId, StatusCompleted); err != nil {
+	if err := r.engine.CompleteTask(ctx, payload.TaskId, payload.Message, payload.Artifacts); err != nil {
 		r.logger.Warn("complete rejected", "task_id", payload.TaskId, "error", err)
-		return
 	}
-
-	r.notifyUpdate(payload.TaskId, pb.TaskStatus_TASK_STATUS_COMPLETED, payload.Message, payload.Artifacts)
 }
 
 func (r *Router) handleTaskFail(ctx context.Context, remotePeer peer.ID, env *pb.A2AEnvelope) {
@@ -325,12 +317,9 @@ func (r *Router) handleTaskFail(ctx context.Context, remotePeer peer.ID, env *pb
 		return
 	}
 
-	if err := r.engine.TransitionTask(ctx, payload.TaskId, StatusFailed); err != nil {
+	if err := r.engine.transitionTask(ctx, payload.TaskId, StatusFailed, payload.Message, nil); err != nil {
 		r.logger.Warn("fail rejected", "task_id", payload.TaskId, "error", err)
-		return
 	}
-
-	r.notifyUpdate(payload.TaskId, pb.TaskStatus_TASK_STATUS_FAILED, payload.Message, nil)
 }
 
 func (r *Router) handleTaskCancel(ctx context.Context, remotePeer peer.ID, env *pb.A2AEnvelope) {
@@ -341,10 +330,7 @@ func (r *Router) handleTaskCancel(ctx context.Context, remotePeer peer.ID, env *
 
 	if err := r.engine.TransitionTask(ctx, payload.TaskId, StatusCanceled); err != nil {
 		r.logger.Warn("cancel rejected", "task_id", payload.TaskId, "error", err)
-		return
 	}
-
-	r.notifyUpdate(payload.TaskId, pb.TaskStatus_TASK_STATUS_CANCELED, nil, nil)
 }
 
 func (r *Router) handleAck(_ peer.ID, env *pb.A2AEnvelope) {
@@ -391,22 +377,14 @@ func (r *Router) Close() {
 	r.ackTracker.Stop()
 }
 
-func (r *Router) notifyUpdate(taskID string, status pb.TaskStatus, msg *pb.Message, artifacts []*pb.Artifact) {
+func (r *Router) publishTaskUpdate(evt *TaskUpdateEvent) {
 	r.mu.RLock()
-	subs := r.taskUpdateSubs[taskID]
-	r.mu.RUnlock()
-
-	evt := &TaskUpdateEvent{
-		TaskID:    taskID,
-		Status:    status,
-		Message:   msg,
-		Artifacts: artifacts,
-	}
-	for _, ch := range subs {
+	defer r.mu.RUnlock()
+	for _, ch := range r.taskUpdateSubs[evt.TaskID] {
 		select {
 		case ch <- evt:
 		default:
-			r.logger.Warn("dropping task update for slow subscriber", "task_id", taskID, "status", status)
+			r.logger.Warn("dropping task update for slow subscriber", "task_id", evt.TaskID, "status", evt.Status)
 		}
 	}
 }

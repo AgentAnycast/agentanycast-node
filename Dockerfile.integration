@@ -1,5 +1,5 @@
 # Integration build — context is the parent directory containing all repos.
-# This allows the Go replace directive (../agentanycast-proto) to resolve.
+# Generate agentanycast/proto/gen/go with buf.gen.go.yaml first.
 FROM golang:1.25-alpine AS builder
 
 RUN apk add --no-cache git
@@ -7,9 +7,11 @@ RUN apk add --no-cache git
 WORKDIR /src
 
 # Copy proto dependency first.
-COPY agentanycast-proto/ /src/agentanycast-proto/
+COPY agentanycast/proto/go.mod agentanycast/proto/go.sum /src/agentanycast/proto/
+COPY agentanycast/proto/gen/go/ /src/agentanycast/proto/gen/go/
 
 # Copy node source and download deps.
+COPY agentanycast-identity/ /src/agentanycast-identity/
 COPY agentanycast-node/go.mod agentanycast-node/go.sum /src/agentanycast-node/
 WORKDIR /src/agentanycast-node
 RUN go mod download

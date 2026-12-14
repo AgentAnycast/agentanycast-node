@@ -24,7 +24,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	pb "github.com/agentanycast/agentanycast-proto/gen/go/agentanycast/v1"
 	"github.com/agentanycast/agentanycast-node/internal/a2a"
 	"github.com/agentanycast/agentanycast-node/internal/anycast"
 	"github.com/agentanycast/agentanycast-node/internal/bridge"
@@ -34,6 +33,7 @@ import (
 	"github.com/agentanycast/agentanycast-node/internal/metrics"
 	"github.com/agentanycast/agentanycast-node/internal/node"
 	"github.com/agentanycast/agentanycast-node/internal/store"
+	pb "github.com/agentanycast/agentanycast-proto/gen/go/agentanycast/v1"
 )
 
 // Server implements the NodeService gRPC interface.
@@ -46,13 +46,13 @@ type Server struct {
 	store          *store.Store
 	logger         *slog.Logger
 	startedAt      time.Time
-	anycastRouter  *anycast.Router  // v0.2: Anycast routing
+	anycastRouter  *anycast.Router        // v0.2: Anycast routing
 	outboundBridge *bridge.OutboundClient // v0.2: HTTP Bridge outbound
 	streamMgr      *a2a.StreamManager     // v0.2: Streaming
 
-	mu       sync.RWMutex
-	card     *pb.AgentCard
-	cardRaw  []byte // serialized card for libp2p exchange
+	mu      sync.RWMutex
+	card    *pb.AgentCard
+	cardRaw []byte // serialized card for libp2p exchange
 
 	// Channel for incoming task subscribers
 	incomingTaskSubs []chan *a2a.IncomingTaskEvent
@@ -78,7 +78,7 @@ type Config struct {
 	Router         *a2a.Router
 	Store          *store.Store
 	Logger         *slog.Logger
-	AnycastRouter  *anycast.Router       // v0.2
+	AnycastRouter  *anycast.Router        // v0.2
 	OutboundBridge *bridge.OutboundClient // v0.2
 	StreamManager  *a2a.StreamManager     // v0.2
 }
@@ -295,13 +295,14 @@ func (s *Server) handleMCPProxyTask(ctx context.Context, evt *a2a.IncomingTaskEv
 		return
 	}
 
-	// Mark as completed and send result back.
-	_ = s.engine.TransitionTask(ctx, task.TaskId, a2a.StatusCompleted)
-
 	resultArtifact := &pb.Artifact{
 		Parts: []*pb.Part{
 			{Content: &pb.Part_TextPart{TextPart: &pb.TextPart{Text: string(result)}}},
 		},
+	}
+	if err := s.engine.CompleteTask(ctx, task.TaskId, nil, []*pb.Artifact{resultArtifact}); err != nil {
+		s.logger.Error("complete MCP proxy task", "task_id", task.TaskId, "error", err)
+		return
 	}
 
 	if task.OriginatorPeerId != "" && task.OriginatorPeerId != "local" {
@@ -660,6 +661,10 @@ func (s *Server) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.GetTa
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
+	result, err := task.Result()
+	if err != nil {
+		return nil, status.Error(codes.Internal, "stored task result is unreadable")
+	}
 
 	return &pb.GetTaskResponse{
 		Task: &pb.Task{
@@ -670,6 +675,7 @@ func (s *Server) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.GetTa
 			OriginatorPeerId: task.OriginatorPeerID,
 			CreatedAt:        timestamppb.New(task.CreatedAt),
 			UpdatedAt:        timestamppb.New(task.UpdatedAt),
+			Artifacts:        result.Artifacts,
 		},
 	}, nil
 }
@@ -684,28 +690,28 @@ func (s *Server) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) (*pb
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
 
-	// Send cancel to remote peer (use background context since the RPC ctx is short-lived).
+	// Completion and cancellation compete for one persisted terminal state.
+	// Notify the originator only after this cancellation has won.
+	if err := s.engine.TransitionTask(ctx, req.TaskId, a2a.StatusCanceled); err != nil {
+		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
+	}
+	task, err = s.engine.GetTask(req.TaskId)
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "get task after cancel: %v", err)
+	}
 	if task.OriginatorPeerID != "local" {
 		pid, err := peer.Decode(task.OriginatorPeerID)
 		if err == nil {
 			go func() {
 				bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
-				if err := s.router.SendFail(bgCtx, pid, task.ID, "canceled by local node"); err != nil {
+				if err := s.router.SendStatusUpdate(bgCtx, pid, task.ID, pb.TaskStatus_TASK_STATUS_CANCELED, nil); err != nil {
 					s.logger.Warn("failed to send cancel to originator", "task_id", task.ID, "peer", pid, "error", err)
 				}
 			}()
 		}
 	}
 
-	if err := s.engine.TransitionTask(ctx, req.TaskId, a2a.StatusCanceled); err != nil {
-		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
-	}
-
-	task, err = s.engine.GetTask(req.TaskId)
-	if err != nil {
-		return nil, status.Errorf(codes.Internal, "get task after cancel: %v", err)
-	}
 	return &pb.CancelTaskResponse{
 		Task: &pb.Task{
 			TaskId:           task.ID,
@@ -819,7 +825,7 @@ func (s *Server) CompleteTask(ctx context.Context, req *pb.CompleteTaskRequest) 
 		return nil, status.Error(codes.InvalidArgument, "task_id is required")
 	}
 
-	if err := s.engine.TransitionTask(ctx, req.TaskId, a2a.StatusCompleted); err != nil {
+	if err := s.engine.CompleteTask(ctx, req.TaskId, req.Message, req.Artifacts); err != nil {
 		return nil, status.Errorf(codes.FailedPrecondition, "%v", err)
 	}
 

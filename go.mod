@@ -153,6 +153,6 @@ require (
 	lukechampine.com/blake3 v1.4.1 // indirect
 )
 
-replace github.com/agentanycast/agentanycast-proto => ../agentanycast-proto
+replace github.com/agentanycast/agentanycast-proto => ../agentanycast/proto
 
 replace github.com/AgentAnycast/agentanycast-identity => ../agentanycast-identity

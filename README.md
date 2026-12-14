@@ -8,7 +8,7 @@
 
 AgentAnycast Node (`agentanycastd`) is a sidecar daemon that runs on each machine, providing P2P networking, end-to-end encryption, and A2A protocol routing. Language SDKs (Python, TypeScript) communicate with it over gRPC.
 
-> **Fully decentralized.** On a local network, agents discover each other via mDNS with zero configuration. For cross-network communication, deploy your own relay with a single command.
+> Native peers can discover each other on networks that permit mDNS. For a relayed connection, configure a relay reachable by both peers. The Private HTTP preview uses explicit peer addresses and grants.
 
 ## Features
 
@@ -23,7 +23,9 @@ AgentAnycast Node (`agentanycastd`) is a sidecar daemon that runs on each machin
 
 ## Quick Start
 
-### Standalone -- local network (zero configuration)
+### Local network
+
+For a source build, first [prepare the Go dependencies](#building).
 
 ```bash
 go build -o agentanycastd ./cmd/agentanycastd
@@ -58,11 +60,8 @@ async with Node(skills=["translate"]) as node:
 ### Cross-network -- deploy your own relay
 
 ```bash
-# On any VPS with a public IP
-git clone https://github.com/AgentAnycast/agentanycast-relay && cd agentanycast-relay
-docker-compose up -d
-
-# Note the RELAY_ADDR from the logs, then:
+# After preparing the relay in its own checkout, set RELAY_IP to its address.
+# Use the verified peer ID from the relay operator:
 ./agentanycastd -bootstrap-peers "/ip4/<RELAY_IP>/tcp/4001/p2p/12D3KooW..."
 ```
 
@@ -319,6 +318,19 @@ Distributed tracing with W3C Trace Context propagation. Spans cover task lifecyc
 ```
 
 ## Building
+
+Use Go 1.25 and Buf 1.76.0. Keep sibling checkouts of
+`agentanycast`, `agentanycast-node` and `agentanycast-identity` in one workspace.
+Generate the RPC bindings before building. The old module name in imports is
+retained for compatibility. No checkout of the archived proto repo is needed.
+From the node checkout run the following commands.
+
+```bash
+(cd ../agentanycast/proto && buf generate --template buf.gen.go.yaml)
+go list -mod=readonly -deps ./cmd/agentanycastd >/dev/null
+# Optional image build from the common workspace
+docker build -f ../agentanycast-node/Dockerfile -t agentanycast-node:local ..
+```
 
 ```bash
 make build              # Build agentanycastd binary -> bin/

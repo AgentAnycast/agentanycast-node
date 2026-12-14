@@ -10,6 +10,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	"github.com/agentanycast/agentanycast-node/internal/store"
 	pb "github.com/agentanycast/agentanycast-proto/gen/go/agentanycast/v1"
 )
 
@@ -411,7 +412,7 @@ func TestRouterHandleInvalidStatusUpdate(t *testing.T) {
 	// Create a task in SUBMITTED state.
 	task := engine.CreateTask("ctx-1", "skill-1", remotePeer.String())
 
-	// Try to transition directly to COMPLETED (invalid: must go through WORKING first).
+	// Waiting for input is invalid before the task begins work.
 	env := &pb.A2AEnvelope{
 		EnvelopeId: "test-env-3",
 		Type:       pb.EnvelopeType_ENVELOPE_TYPE_TASK_STATUS_UPDATE,
@@ -419,7 +420,7 @@ func TestRouterHandleInvalidStatusUpdate(t *testing.T) {
 		Payload: &pb.A2AEnvelope_TaskStatusUpdate{
 			TaskStatusUpdate: &pb.TaskStatusUpdatePayload{
 				TaskId: task.ID,
-				Status: pb.TaskStatus_TASK_STATUS_COMPLETED,
+				Status: pb.TaskStatus_TASK_STATUS_INPUT_REQUIRED,
 			},
 		},
 	}
@@ -440,4 +441,77 @@ func TestRouterHandleInvalidStatusUpdate(t *testing.T) {
 	if updated.Status != StatusSubmitted {
 		t.Fatalf("expected SUBMITTED (unchanged), got %s", updated.Status)
 	}
+}
+
+func TestCompletionPublishesResultAndReplaysAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	engine := NewEngine(testLogger())
+	engine.SetStore(db)
+	send := func(context.Context, peer.ID, []byte) error { return nil }
+	router := NewRouter(engine, testLogger(), send, nil, nil)
+	defer router.Close()
+
+	task := engine.CreateTask("diagnostic", "report", "local")
+	live := router.SubscribeTaskUpdates(task.ID)
+	defer router.UnsubscribeTaskUpdates(task.ID, live)
+	artifact := &pb.Artifact{
+		Name: "diagnosis",
+		Parts: []*pb.Part{{Content: &pb.Part_TextPart{
+			TextPart: &pb.TextPart{Text: "evidence"},
+		}}},
+	}
+	wire, err := proto.Marshal(&pb.A2AEnvelope{
+		EnvelopeId: "result",
+		Type:       pb.EnvelopeType_ENVELOPE_TYPE_TASK_COMPLETE,
+		Payload: &pb.A2AEnvelope_TaskComplete{
+			TaskComplete: &pb.TaskCompletePayload{TaskId: task.ID, Artifacts: []*pb.Artifact{artifact}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	router.HandleMessage(fakePeerID(t), wire)
+
+	checkResult := func(updates <-chan *TaskUpdateEvent) {
+		t.Helper()
+		select {
+		case event := <-updates:
+			if event.Status != pb.TaskStatus_TASK_STATUS_COMPLETED ||
+				len(event.Artifacts) != 1 || !proto.Equal(event.Artifacts[0], artifact) {
+				t.Fatalf("completion omitted the result: %+v", event)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no completion update")
+		}
+		select {
+		case event := <-updates:
+			t.Fatalf("duplicate completion update: %+v", event)
+		default:
+		}
+	}
+	checkResult(live)
+
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := store.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	recovered := NewEngine(testLogger())
+	recovered.SetStore(reopened)
+	if err := recovered.RecoverTasks(); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewRouter(recovered, testLogger(), send, nil, nil)
+	defer restarted.Close()
+	late := restarted.SubscribeTaskUpdates(task.ID)
+	defer restarted.UnsubscribeTaskUpdates(task.ID, late)
+	checkResult(late)
 }

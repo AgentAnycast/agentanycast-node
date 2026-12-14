@@ -1,0 +1,35 @@
+name: Prepare Go RPC bindings
+description: Generate the pinned private RPC module from the main repository.
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@v4
+      with:
+        repository: AgentAnycast/agentanycast
+        ref: f3c086a1bf6eda2e0823719583cf2f0c27ae0983
+        path: agentanycast
+        sparse-checkout: proto
+        persist-credentials: false
+    - uses: bufbuild/buf-setup-action@v1
+      with:
+        version: "1.76.0"
+        github_token: ${{ github.token }}
+    - name: Generate only the Go module
+      shell: bash
+      working-directory: agentanycast/proto
+      run: |
+        # The pinned revision predates version pins in its Go-only template.
+        sed -i -e 's|buf.build/protocolbuffers/go$|buf.build/protocolbuffers/go:v1.36.12|' \
+               -e 's|buf.build/grpc/go$|buf.build/grpc/go:v1.6.2|' buf.gen.go.yaml
+        buf generate --template buf.gen.go.yaml
+    - uses: actions/checkout@v4
+      with:
+        repository: AgentAnycast/agentanycast-identity
+        ref: 75820e1dbe7d3b4008550f349f13139f9e5d13ab
+        path: agentanycast-identity
+        persist-credentials: false
+    - name: Use nested CI checkouts
+      shell: bash
+      run: |
+        go mod edit -replace github.com/agentanycast/agentanycast-proto=./agentanycast/proto
+        go mod edit -replace github.com/AgentAnycast/agentanycast-identity=./agentanycast-identity

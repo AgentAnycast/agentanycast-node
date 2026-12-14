@@ -30,9 +30,9 @@ func TestValidTransitions(t *testing.T) {
 	e := NewEngine(testLogger())
 
 	tests := []struct {
-		name       string
+		name        string
 		transitions []TaskStatus
-		wantErr    bool
+		wantErr     bool
 	}{
 		{
 			name:        "submitted -> working -> completed",
@@ -55,9 +55,8 @@ func TestValidTransitions(t *testing.T) {
 			transitions: []TaskStatus{StatusWorking, StatusInputRequired, StatusWorking, StatusCompleted},
 		},
 		{
-			name:        "submitted -> completed is invalid",
+			name:        "submitted -> completed for short tasks",
 			transitions: []TaskStatus{StatusCompleted},
-			wantErr:     true,
 		},
 		{
 			name:        "working -> submitted is invalid",
@@ -105,7 +104,7 @@ func TestOnTaskUpdateCallback(t *testing.T) {
 	e := NewEngine(testLogger())
 
 	var called bool
-	e.SetOnTaskUpdate(func(task *Task) {
+	e.SetOnTaskUpdate(func(*TaskUpdateEvent) {
 		called = true
 	})
 
